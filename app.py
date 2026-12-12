@@ -1,4 +1,3 @@
-Python
 import streamlit as st
 from magazyn import generuj_towary, przyjecie, wydanie, podsumowanie_magazynu
 
