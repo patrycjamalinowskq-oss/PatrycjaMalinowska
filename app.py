@@ -1,206 +1,147 @@
 from datetime import date, timedelta
-import random
-import pandas as pd
+import streamlit as st
+from magazyn import (
+    generuj_towary,
+    przyjecie,
+    wydanie,
+    sortuj_towary,
+    podsumowanie_magazynu,
+)
 
+st.set_page_config(page_title="Magazyn Spożywczy", page_icon="📦", layout="wide")
 
-def generuj_towary(seed: int = 42) -> pd.DataFrame:
-    """
-    Generuje początkowy stan magazynu towarów spożywczych wraz z datami:
-    - data_przydatnosci (termin przydatności do spożycia)
-    - data_przyjecia (data ostatniej dostawy / przyjęcia PZ)
-    - data_wydania (data ostatniego wydania WZ lub None, jeśli nie wydawano)
-    """
-    rng = random.Random(seed)
-    dzisiaj = date.today()
+st.title("📦 System Zarządzania Magazynem Spożywczym")
+st.caption("Etap 1: Wersja w pamięci sesji – daty przydatności, przyjęć, wydań oraz sortowanie")
 
-    # 7 przykładowych towarów dla magazynu spożywczego
-    produkty = [
-        "Mleko UHT 3,2% 1L",
-        "Mąka pszenna typ 500 1kg",
-        "Cukier biały kryształ 1kg",
-        "Olej rzepakowy 1L",
-        "Makaron świderki 500g",
-        "Kawa mielona 250g",
-        "Ryż biały długoziarnisty 1kg",
-    ]
+# Inicjalizacja stanu magazynu tylko raz na sesję
+if "towary" not in st.session_state:
+    st.session_state["towary"] = generuj_towary(seed=42)
 
-    dane = []
-    for produkt in produkty:
-        # Losowe daty przyjęcia w ostatnich 30 dniach
-        dni_od_przyjecia = rng.randint(1, 30)
-        data_przyjecia = dzisiaj - timedelta(days=dni_od_przyjecia)
+# Wskaźniki i alerty magazynowe
+statystyki = podsumowanie_magazynu(st.session_state["towary"])
+kol1, kol2, kol3 = st.columns(3)
+kol1.metric("Liczba indeksów (SKU)", f"{statystyki['pozycje']} poz.")
+kol2.metric("Łączny stan magazynowy", f"{statystyki['suma_sztuk']} szt.")
+kol3.metric("Przeterminowane", f"{len(statystyki['przeterminowane'])} poz.")
 
-        # Termin przydatności: od -5 dni (np. towar przeterminowany do weryfikacji) do +180 dni
-        dni_do_waznosci = rng.randint(-5, 180)
-        data_przydatnosci = dzisiaj + timedelta(days=dni_do_waznosci)
+if statystyki["niskie_stany"]:
+    st.warning(f"⚠️ Niski stan (< 10 szt.): {', '.join(statystyki['niskie_stany'])}")
+if statystyki["przeterminowane"]:
+    st.error(f"⛔ Poza terminem przydatności: {', '.join(statystyki['przeterminowane'])}")
+if statystyki["wkrotce_waznosc"]:
+    st.info(f"⏳ Termin ważności upływa w ciągu 7 dni: {', '.join(statystyki['wkrotce_waznosc'])}")
 
-        # Część towarów ma już datę wydania, część jeszcze nie była wydawana
-        if rng.choice([True, False]):
-            dni_od_wydania = rng.randint(0, dni_od_przyjecia)
-            data_wydania = data_przyjecia + timedelta(days=dni_od_wydania)
+st.divider()
+
+# Formularz operacji magazynowych (PZ / WZ) z wyborem dat
+st.subheader("Rejestracja ruchu magazynowego")
+
+with st.form("formularz_magazynowy", clear_on_submit=True):
+    c1, c2, c3 = st.columns([2, 1, 1])
+    with c1:
+        towar_input = st.text_input(
+            "Towar",
+            placeholder="np. Mleko UHT 3,2% 1L lub nowy produkt",
+        )
+    with c2:
+        ilosc_input = st.number_input("Ilość", min_value=1, step=1, value=1)
+    with c3:
+        operacja_input = st.radio(
+            "Typ operacji",
+            options=["Przyjęcie", "Wydanie"],
+            horizontal=True,
+        )
+
+    # Pola daty dla przyjęcia i wydania
+    d1, d2, d3 = st.columns(3)
+    with d1:
+        data_przyjecia_input = st.date_input("Data przyjęcia (PZ)", value=date.today())
+    with d2:
+        data_przydatnosci_input = st.date_input(
+            "Termin przydatności do spożycia",
+            value=date.today() + timedelta(days=30),
+        )
+    with d3:
+        data_wydania_input = st.date_input("Data wydania (WZ)", value=date.today())
+
+    zatwierdz = st.form_submit_button("Zatwierdź dokument")
+
+if zatwierdz:
+    try:
+        if operacja_input == "Przyjęcie":
+            st.session_state["towary"] = przyjecie(
+                st.session_state["towary"],
+                towar_input,
+                int(ilosc_input),
+                data_przydatnosci=data_przydatnosci_input,
+                data_przyjecia=data_przyjecia_input,
+            )
+            st.success(
+                f"Przyjęto '{towar_input}' (+{ilosc_input} szt.), "
+                f"data przyjęcia: {data_przyjecia_input}, "
+                f"termin przydatności: {data_przydatnosci_input}."
+            )
         else:
-            data_wydania = None
+            st.session_state["towary"] = wydanie(
+                st.session_state["towary"],
+                towar_input,
+                int(ilosc_input),
+                data_wydania=data_wydania_input,
+            )
+            st.success(
+                f"Wydano '{towar_input}' (-{ilosc_input} szt.), "
+                f"data wydania: {data_wydania_input}."
+            )
 
-        dane.append({
-            "nazwa": produkt,
-            "liczba": rng.randint(5, 50),
-            "data_przydatnosci": data_przydatnosci,
-            "data_przyjecia": data_przyjecia,
-            "data_wydania": data_wydania,
-        })
+        st.rerun()
 
-    df = pd.DataFrame(dane)
-    df["nazwa"] = df["nazwa"].astype("string")
-    df["liczba"] = df["liczba"].astype(int)
-    df["data_przydatnosci"] = pd.to_datetime(df["data_przydatnosci"]).dt.date
-    df["data_przyjecia"] = pd.to_datetime(df["data_przyjecia"]).dt.date
-    # Kolumna daty wydania obsługuje wartości puste (brak wydania)
-    df["data_wydania"] = pd.to_datetime(df["data_wydania"]).dt.date
+    except ValueError as blad:
+        st.error(f"Błąd operacji: {blad}")
 
-    return df
+st.divider()
 
+# Panel sortowania tabeli produktów
+st.subheader("Aktualny stan magazynu")
 
-def przyjecie(
-    df: pd.DataFrame,
-    nazwa: str,
-    n: int,
-    data_przydatnosci: date | None = None,
-    data_przyjecia: date | None = None,
-) -> pd.DataFrame:
-    """
-    Rejestruje przyjęcie towaru na magazyn (PZ).
-    Aktualizuje stan, datę przyjęcia oraz (jeśli podano) datę przydatności.
-    """
-    nazwa_czysta = nazwa.strip()
-    if not nazwa_czysta:
-        raise ValueError("Nazwa towaru nie może być pusta.")
-    if n <= 0:
-        raise ValueError("Ilość przyjmowanego towaru musi być większa od zera.")
+etykiety_sortowania = {
+    "Termin przydatności": "termin_przydatnosci",
+    "Data przyjęcia": "data_przyjecia",
+    "Data wydania": "data_wydania",
+    "Alfabet (nazwa)": "alfabet",
+}
 
-    data_p = data_przyjecia if data_przyjecia is not None else date.today()
-    # Domyślny termin przydatności przy nowej pozycji: +30 dni od daty przyjęcia
-    data_w = data_przydatnosci if data_przydatnosci is not None else (data_p + timedelta(days=30))
-
-    nowy_df = df.copy()
-    maska = nowy_df["nazwa"].str.lower() == nazwa_czysta.lower()
-
-    if maska.any():
-        nowy_df.loc[maska, "liczba"] = nowy_df.loc[maska, "liczba"] + int(n)
-        nowy_df.loc[maska, "data_przyjecia"] = data_p
-        if data_przydatnosci is not None:
-            nowy_df.loc[maska, "data_przydatnosci"] = data_przydatnosci
-    else:
-        nowy_wiersz = pd.DataFrame({
-            "nazwa": pd.Series([nazwa_czysta], dtype="string"),
-            "liczba": pd.Series([int(n)], dtype=int),
-            "data_przydatnosci": pd.Series([data_w], dtype="object"),
-            "data_przyjecia": pd.Series([data_p], dtype="object"),
-            "data_wydania": pd.Series([None], dtype="object"),
-        })
-        nowy_df = pd.concat([nowy_df, nowy_wiersz], ignore_index=True)
-
-    nowy_df["data_przydatnosci"] = pd.to_datetime(nowy_df["data_przydatnosci"]).dt.date
-    nowy_df["data_przyjecia"] = pd.to_datetime(nowy_df["data_przyjecia"]).dt.date
-    nowy_df["data_wydania"] = pd.to_datetime(nowy_df["data_wydania"]).dt.date
-
-    return nowy_df
-
-
-def wydanie(
-    df: pd.DataFrame,
-    nazwa: str,
-    n: int,
-    data_wydania: date | None = None,
-) -> pd.DataFrame:
-    """
-    Rejestruje wydanie towaru z magazynu (WZ) oraz aktualizuje datę wydania.
-    Zgłasza ValueError, gdy towaru nie ma lub jego stan jest niewystarczający.
-    """
-    nazwa_czysta = nazwa.strip()
-    if not nazwa_czysta:
-        raise ValueError("Podaj nazwę towaru do wydania.")
-    if n <= 0:
-        raise ValueError("Ilość wydawanego towaru musi być większa od zera.")
-
-    data_w_operacji = data_wydania if data_wydania is not None else date.today()
-
-    nowy_df = df.copy()
-    maska = nowy_df["nazwa"].str.lower() == nazwa_czysta.lower()
-
-    if not maska.any():
-        raise ValueError(f"Brak towaru '{nazwa_czysta}' na stanie magazynu.")
-
-    obecny_stan = int(nowy_df.loc[maska, "liczba"].iloc[0])
-
-    if obecny_stan < n:
-        raise ValueError(
-            f"Niewystarczająca ilość towaru '{nazwa_czysta}'. "
-            f"Dostępne: {obecny_stan} szt., próba wydania: {n} szt."
-        )
-
-    nowy_df.loc[maska, "liczba"] = obecny_stan - int(n)
-    nowy_df.loc[maska, "data_wydania"] = data_w_operacji
-
-    return nowy_df
-
-
-def sortuj_towary(df: pd.DataFrame, kryterium: str, rosnaco: bool = True) -> pd.DataFrame:
-    """
-    Sortuje tabelę towarów według wybranego kryterium:
-    - 'alfabet' -> nazwa (A-Z / Z-A)
-    - 'termin_przydatnosci' -> data_przydatnosci
-    - 'data_przyjecia' -> data_przyjecia
-    - 'data_wydania' -> data_wydania (wartości brakujące NaT/None na końcu)
-    """
-    mapa_kolumn = {
-        "alfabet": "nazwa",
-        "termin_przydatnosci": "data_przydatnosci",
-        "data_przyjecia": "data_przyjecia",
-        "data_wydania": "data_wydania",
-    }
-
-    if kryterium not in mapa_kolumn:
-        raise ValueError(f"Nieznane kryterium sortowania: {kryterium}")
-
-    kolumna = mapa_kolumn[kryterium]
-
-    # Dla daty wydania ustawiamy na_position='last', aby pozycje bez wydania trafiały na koniec
-    if kolumna == "data_wydania":
-        return df.sort_values(
-            by=kolumna,
-            ascending=rosnaco,
-            na_position="last",
-            ignore_index=True,
-        )
-
-    return df.sort_values(
-        by=kolumna,
-        ascending=rosnaco,
-        ignore_index=True,
+s1, s2 = st.columns([2, 1])
+with s1:
+    wybrane_kryterium_etykieta = st.selectbox(
+        "Sortuj według",
+        options=list(etykiety_sortowania.keys()),
+        index=0,
+    )
+with s2:
+    kierunek_etykieta = st.radio(
+        "Kierunek sortowania",
+        options=["Rosnąco", "Malejąco"],
+        horizontal=True,
     )
 
+kryterium_kod = etykiety_sortowania[wybrane_kryterium_etykieta]
+rosnaco = kierunek_etykieta == "Rosnąco"
 
-def podsumowanie_magazynu(df: pd.DataFrame) -> dict:
-    """
-    Dodatkowa funkcja analityczna: oblicza sumę sztuk, liczbę pozycji,
-    niskie stany (< 10 szt.) oraz produkty przeterminowane lub kończące ważność w 7 dni.
-    """
-    dzisiaj = date.today()
-    prog_waznosci = dzisiaj + timedelta(days=7)
+df_posortowany = sortuj_towary(
+    st.session_state["towary"],
+    kryterium=kryterium_kod,
+    rosnaco=rosnaco,
+)
 
-    calkowita_liczba_sztuk = int(df["liczba"].sum())
-    liczba_pozycji = len(df)
-    niskie_stany = df[df["liczba"] < 10]["nazwa"].tolist()
-
-    przeterminowane = df[df["data_przydatnosci"] < dzisiaj]["nazwa"].tolist()
-    wkrotce_waznosc = df[
-        (df["data_przydatnosci"] >= dzisiaj) & (df["data_przydatnosci"] <= prog_waznosci)
-    ]["nazwa"].tolist()
-
-    return {
-        "suma_sztuk": calkowita_liczba_sztuk,
-        "pozycje": liczba_pozycji,
-        "niskie_stany": niskie_stany,
-        "przeterminowane": przeterminowane,
-        "wkrotce_waznosc": wkrotce_waznosc,
-    }
+st.dataframe(
+    df_posortowany,
+    use_container_width=True,
+    hide_index=True,
+    column_config={
+        "nazwa": "Nazwa towaru",
+        "liczba": st.column_config.NumberColumn("Liczba (szt.)", format="%d"),
+        "data_przydatnosci": st.column_config.DateColumn("Termin przydatności", format="YYYY-MM-DD"),
+        "data_przyjecia": st.column_config.DateColumn("Data przyjęcia", format="YYYY-MM-DD"),
+        "data_wydania": st.column_config.DateColumn("Data wydania", format="YYYY-MM-DD"),
+    },
+)
